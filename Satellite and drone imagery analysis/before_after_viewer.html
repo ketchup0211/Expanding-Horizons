@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Before · After 위성 사진 비교 + 변화 탐지</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a;
+    --text: #e8eaed; --sub: #9aa0aa; --accent: #ff5a5f;
+    --toolbar-h: 64px;
+  }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column;
+  }
+
+  /* ===== 상단 도구 막대: 업로드 + 조작을 한 줄에 ===== */
+  .toolbar {
+    height: var(--toolbar-h); flex: 0 0 auto;
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 20px; border-bottom: 1px solid var(--line);
+    background: var(--panel); overflow-x: auto; white-space: nowrap;
+  }
+  .toolbar h1 { font-size: 16px; margin: 0 8px 0 0; }
+  .file-btn {
+    position: relative; display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px;
+    font-size: 13px; cursor: pointer; background: #1f232c;
+  }
+  .file-btn:hover { border-color: #4a5160; }
+  .file-btn.done { border-color: #3d6b4f; color: #b6e3c4; }
+  .file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .sep { width: 1px; height: 28px; background: var(--line); }
+  .toolbar button {
+    padding: 8px 14px; border-radius: 8px; border: none; font-size: 13px; cursor: pointer;
+  }
+  #diffBtn { background: var(--accent); color: #fff; }
+  #diffBtn.on { background: #3a3f4b; }
+  #diffBtn:disabled { background: #2a2e37; color: #666; cursor: not-allowed; }
+  .th { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--sub); }
+  .th input { width: 140px; accent-color: var(--accent); }
+  .th b { color: var(--text); min-width: 28px; }
+  .stat {
+    font-size: 13px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(255,90,95,.15); color: #ffb3b5;
+  }
+  .stat:empty { display: none; }
+  #panelBtn { margin-left: auto; background: #1f232c; color: var(--text); border: 1px solid var(--line); }
+
+  /* ===== 본문: 왼쪽 사진, 오른쪽 설명 ===== */
+  .main { flex: 1 1 auto; display: flex; min-height: 0; }
+  .viewer {
+    flex: 1 1 auto; min-width: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 16px; gap: 10px;
+  }
+  .hint { font-size: 12px; color: var(--sub); margin: 0; text-align: center; }
+
+  .compare {
+    position: relative; display: inline-block;
+    user-select: none; touch-action: none;
+    border-radius: 8px; overflow: hidden;
+    box-shadow: 0 6px 24px rgba(0,0,0,.45);
+    background: #1a1d24;
+  }
+  .compare:focus { outline: 2px solid #4a90e2; outline-offset: 3px; }
+  /* 사진이 화면 높이 안에 다 들어오게 */
+  .compare img {
+    display: block; pointer-events: none;
+    max-width: 100%;
+    max-height: calc(100vh - var(--toolbar-h) - 80px);
+  }
+  #afterImg { position: relative; }
+  #beforeImg {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    object-fit: fill; max-height: none;
+    clip-path: inset(0 calc(100% - var(--pos, 50%)) 0 0);
+  }
+  #diffCanvas {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  .divider {
+    position: absolute; top: 0; bottom: 0; left: var(--pos, 50%);
+    width: 2px; margin-left: -1px; background: #fff; cursor: ew-resize;
+  }
+  .divider::after {
+    content: "⟷"; position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    width: 34px; height: 34px; border-radius: 50%;
+    background: #fff; color: #111; font-size: 16px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px rgba(0,0,0,.5);
+  }
+  .tag {
+    position: absolute; top: 10px; padding: 3px 9px; border-radius: 6px;
+    background: rgba(0,0,0,.65); font-size: 12px; letter-spacing: .5px;
+  }
+  .tag.before { left: 10px; }
+  .tag.after { right: 10px; }
+  .empty {
+    width: min(560px, 80vw); height: 360px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    color: var(--sub); font-size: 14px; border: 2px dashed var(--line); border-radius: 8px;
+  }
+  .empty b { color: var(--text); font-size: 16px; }
+
+  /* ===== 설명 패널: 접었다 펴는 카드 ===== */
+  .explain {
+    flex: 0 0 var(--panel-w, 360px); border-left: 1px solid var(--line); background: var(--panel);
+    overflow-y: auto; padding: 16px; font-size: 14px; line-height: 1.65;
+  }
+  .explain h2 { font-size: 16px; margin: 0 0 4px; }
+  .explain .lead { color: var(--sub); font-size: 13px; margin: 0 0 12px; }
+  .explain details {
+    border: 1px solid var(--line); border-radius: 8px; margin-bottom: 10px; background: #1b1f27;
+  }
+  .explain summary {
+    cursor: pointer; padding: 10px 12px; font-weight: 600; list-style: none;
+    display: flex; justify-content: space-between;
+  }
+  .explain summary::-webkit-details-marker { display: none; }
+  .explain summary::after { content: "＋"; color: var(--sub); }
+  .explain details[open] summary::after { content: "－"; }
+  .explain .body { padding: 0 12px 12px; }
+  .explain p { margin: 0 0 8px; }
+  .explain ol, .explain ul { margin: 0 0 6px; padding-left: 18px; }
+  .explain li { margin-bottom: 6px; }
+  .explain code {
+    background: #262b35; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; color: #ffd28a;
+  }
+  .explain .muted { color: var(--sub); font-size: 12.5px; }
+  .explain .box {
+    background: rgba(255,90,95,.08); border-left: 3px solid var(--accent);
+    padding: 8px 10px; border-radius: 4px; margin: 0 0 12px; font-size: 13px;
+  }
+  body.panel-hidden .explain, body.panel-hidden .resizer { display: none; }
+
+  /* 설명 패널 너비 조절 손잡이 */
+  .resizer {
+    flex: 0 0 8px; cursor: col-resize; position: relative;
+    background: transparent; touch-action: none;
+  }
+  .resizer::before {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px;
+    background: var(--line); transition: background .15s;
+  }
+  .resizer:hover::before, .resizer.dragging::before { background: var(--accent); }
+  .resizer::after {
+    content: "⋮"; position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: var(--sub); font-size: 16px; background: var(--bg); padding: 4px 0;
+  }
+  body.resizing { cursor: col-resize; user-select: none; }
+
+  @media (max-width: 900px) {
+    .main { flex-direction: column; }
+    .resizer { display: none; }
+    .explain { flex-basis: auto; border-left: none; border-top: 1px solid var(--line); }
+    .compare img { max-height: 70vh; }
+  }
+</style>
+</head>
+<body>
+  <header class="toolbar">
+    <h1>위성 사진 변화 탐지</h1>
+    <label class="file-btn" id="beforeLabel">① Before 사진
+      <input type="file" id="beforeInput" accept="image/*">
+    </label>
+    <label class="file-btn" id="afterLabel">② After 사진
+      <input type="file" id="afterInput" accept="image/*">
+    </label>
+    <span class="sep"></span>
+    <button id="diffBtn" disabled>차이 보기</button>
+    <label class="th">기준값
+      <input type="range" id="threshold" min="0" max="255" value="40" disabled>
+      <b id="thValue">40</b>
+    </label>
+    <span class="stat" id="stat"></span>
+    <button id="panelBtn">설명 접기</button>
+  </header>
+
+  <div class="main">
+    <section class="viewer">
+      <div class="compare" id="compare" tabindex="0">
+        <div class="empty" id="empty">
+          <b>사진 두 장을 올려 주세요</b>
+          <span>위의 ① Before, ② After 버튼을 눌러요</span>
+        </div>
+        <img id="afterImg" alt="" hidden>
+        <img id="beforeImg" alt="" hidden>
+        <canvas id="diffCanvas" hidden></canvas>
+        <div class="divider" id="divider" hidden></div>
+        <span class="tag before" hidden>BEFORE</span>
+        <span class="tag after" hidden>AFTER</span>
+      </div>
+      <p class="hint">흰 선을 끌거나 사진을 클릭해서 비교해요 · 키보드 ← →</p>
+    </section>
+
+    <div class="resizer" id="resizer" title="끌어서 설명 칸 너비 조절 · 더블클릭하면 원래대로"></div>
+    <aside class="explain">
+      <h2>이 화면이 쓰는 비전 기술</h2>
+      <p class="lead">영상 차분(image differencing) + 임계값(threshold)</p>
+      <div class="box">슬라이더는 <b>사람</b>이 눈으로 비교하는 기능, '차이 보기'는 <b>컴퓨터</b>가 숫자를 읽고 "여기가 바뀌었다"고 판단하는 기능이에요.</div>
+
+      <details open>
+        <summary>동작 순서</summary>
+        <div class="body">
+          <ol>
+            <li><b>픽셀 꺼내기</b> — 두 사진을 보이지 않는 canvas에 그리고 <code>getImageData()</code>로 숫자 배열을 받아요. NumPy로 보면 <code>(H, W, 4)</code>예요.</li>
+            <li><b>흑백으로 바꾸기</b> — <code>0.299R + 0.587G + 0.114B</code><br><span class="muted">사람 눈이 초록에 가장 민감해서 G 비중이 커요.</span></li>
+            <li><b>차이 구하기</b> — 같은 위치끼리 <code>|before − after|</code> (0~255)</li>
+            <li><b>임계값으로 나누기</b> — 차이 &gt; 기준값이면 '변화'. 결과는 0/1 <b>변화 마스크</b>예요.</li>
+            <li><b>칠하기</b> — 변화인 픽셀만 반투명 빨강으로 사진 위에 겹쳐요.</li>
+          </ol>
+          <p class="muted">OpenCV라면 <code>cv2.absdiff</code> → <code>cv2.threshold</code>. 차이는 한 번만 계산하고, 슬라이더를 움직이면 4~5단계만 다시 해요.</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>기준값 슬라이더의 의미</summary>
+        <div class="body">
+          <ul>
+            <li><b>낮추면</b> 놓치는 건 줄지만 헛경보(조명·그림자)가 늘어요.</li>
+            <li><b>높이면</b> 확실한 변화만 남지만 실제 변화를 놓칠 수 있어요.</li>
+          </ul>
+          <p>정답은 목적에 따라 달라요. 재난 대응이면 놓치지 않는 쪽, 자동 알림이면 헛경보가 적은 쪽을 골라요.</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>약점</summary>
+        <div class="body">
+          <ul>
+            <li><b>위치 어긋남</b> — 몇 픽셀만 밀려도 건물 가장자리가 전부 변화로 잡혀요.</li>
+            <li><b>촬영 각도(시차)</b> — 다른 각도에서 찍으면 높은 건물이 다르게 기울어 보여요.</li>
+            <li><b>조명·계절·그림자</b> — 해 각도, 단풍, 눈 때문에 밝기가 달라져도 변화로 잡혀요.</li>
+            <li><b>의미를 모름</b> — 새 건물인지, 차가 바뀐 건지, 구름인지 구분 못 해요.</li>
+            <li><b>사람이 정하는 기준값</b> — 사진마다 알맞은 값이 달라요.</li>
+            <li><b>잡음</b> — 변화가 덩어리가 아니라 점점이 흩어져 나와요.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details>
+        <summary>보완하는 방법</summary>
+        <div class="body">
+          <ul>
+            <li><b>이미지 정합</b> — 비교 전에 두 사진 위치를 정확히 맞춰요.</li>
+            <li><b>히스토그램 매칭</b> — 밝기 분포를 맞춰 조명 차이를 줄여요.</li>
+            <li><b>Otsu 자동 임계값</b> — 차이값 분포에서 기준값을 자동으로 골라요.</li>
+            <li><b>모폴로지 연산</b> — 작은 점은 지우고 덩어리만 남겨요.</li>
+            <li><b>SSIM</b> — 밝기 대신 모양·구조가 같은지 비교해요.</li>
+            <li><b>딥러닝(Siamese 네트워크)</b> — CNN 특징을 비교해 진짜 변화와 조명 변화를 구분하도록 학습해요.</li>
+            <li><b>3D로 비교</b> — 높이 지도(DSM)로 '높이가 생겼는지' 보면 그림자·기울기에 덜 속아요.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details>
+        <summary>같은 원리가 쓰이는 곳</summary>
+        <div class="body">
+          <ul>
+            <li>CCTV — 배경과 비교해 움직이는 사람 찾기</li>
+            <li>의료영상 — 이전 CT와 비교해 병변 변화 보기</li>
+            <li>공장 검사 — 정상 제품과 비교해 불량 찾기</li>
+          </ul>
+        </div>
+      </details>
+    </aside>
+  </div>
+
+<script>
+  const compare = document.getElementById('compare');
+  const beforeImg = document.getElementById('beforeImg');
+  const afterImg = document.getElementById('afterImg');
+  const divider = document.getElementById('divider');
+  const empty = document.getElementById('empty');
+  const diffCanvas = document.getElementById('diffCanvas');
+  const diffBtn = document.getElementById('diffBtn');
+  const thSlider = document.getElementById('threshold');
+  const thValue = document.getElementById('thValue');
+  const stat = document.getElementById('stat');
+
+  // ---------- 1단계: 사진 올리기 + 슬라이더 비교 ----------
+
+  // 파일을 고르면 브라우저 안에서만 읽어서 <img>에 넣기 (서버로 안 보냄)
+  function loadInto(input, img) {
+    input.addEventListener('change', () => {
+      const file = input.files[0];
+      if (!file) return;
+      img.onload = showIfReady;
+      img.src = URL.createObjectURL(file);
+    });
+  }
+  loadInto(document.getElementById('beforeInput'), beforeImg);
+  loadInto(document.getElementById('afterInput'), afterImg);
+
+  // 두 장이 다 들어오면 비교 화면 켜기
+  function showIfReady() {
+    if (!beforeImg.src || !afterImg.src) return;
+    if (!beforeImg.complete || !afterImg.complete) return;
+    empty.hidden = true;
+    [beforeImg, afterImg, divider, ...compare.querySelectorAll('.tag')]
+      .forEach(el => el.hidden = false);
+    if (beforeImg.naturalWidth !== afterImg.naturalWidth ||
+        beforeImg.naturalHeight !== afterImg.naturalHeight) {
+      alert('두 사진 크기가 달라요. before를 after 크기에 맞춰 늘려서 보여 줘요.');
+    }
+    setPos(50);
+    // 사진이 바뀌면 이전 차이 결과는 버리기
+    diffData = null;
+    showDiff(false);
+    diffBtn.disabled = false;
+  }
+
+  // 슬라이더 위치(0~100%)를 CSS 변수 --pos 하나로 관리
+  let pos = 50;
+  function setPos(p) {
+    pos = Math.max(0, Math.min(100, p));
+    compare.style.setProperty('--pos', pos + '%');
+  }
+
+  // 마우스·터치 드래그: 화면 기준 x 좌표 → 사진 영역 안의 %로 변환
+  let dragging = false;
+  function posFromEvent(e) {
+    const rect = compare.getBoundingClientRect();
+    return ((e.clientX - rect.left) / rect.width) * 100;
+  }
+  compare.addEventListener('pointerdown', e => {
+    if (divider.hidden) return;
+    dragging = true;
+    compare.setPointerCapture(e.pointerId);
+    setPos(posFromEvent(e));
+  });
+  compare.addEventListener('pointermove', e => { if (dragging) setPos(posFromEvent(e)); });
+  compare.addEventListener('pointerup', () => dragging = false);
+  compare.addEventListener('pointercancel', () => dragging = false);
+  compare.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft') setPos(pos - 2);
+    if (e.key === 'ArrowRight') setPos(pos + 2);
+  });
+
+  // ---------- 2단계: 변화 탐지 (영상 차분 + 임계값) ----------
+
+  let diffData = null;   // 픽셀별 밝기 차이(0~255)를 한 번 계산해 저장
+  let diffOn = false;
+
+  // 사진을 보이지 않는 canvas에 그려서 픽셀 숫자 배열(RGBA)로 꺼내기
+  function getPixels(img, w, h) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);          // before는 after 크기에 맞춰 그려짐
+    return ctx.getImageData(0, 0, w, h).data; // [R,G,B,A, R,G,B,A, ...]
+  }
+
+  // 1~3. 흑백 밝기로 바꾼 뒤 |before - after| 계산 (한 번만)
+  function computeDiff() {
+    const w = afterImg.naturalWidth, h = afterImg.naturalHeight;
+    const a = getPixels(beforeImg, w, h);
+    const b = getPixels(afterImg, w, h);
+    const diff = new Uint8Array(w * h);
+    for (let i = 0, p = 0; p < diff.length; i += 4, p++) {
+      const grayA = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2];
+      const grayB = 0.299 * b[i] + 0.587 * b[i + 1] + 0.114 * b[i + 2];
+      diff[p] = Math.abs(grayA - grayB);
+    }
+    diffCanvas.width = w; diffCanvas.height = h;
+    diffData = diff;
+  }
+
+  // 4~5. 기준값보다 큰 픽셀만 반투명 빨강으로 칠하기 (슬라이더 움직일 때마다)
+  function drawMask() {
+    if (!diffData) return;
+    const th = Number(thSlider.value);
+    const ctx = diffCanvas.getContext('2d');
+    const out = ctx.createImageData(diffCanvas.width, diffCanvas.height);
+    let changed = 0;
+    for (let p = 0, i = 0; p < diffData.length; p++, i += 4) {
+      if (diffData[p] > th) {
+        out.data[i] = 255; out.data[i + 1] = 40; out.data[i + 2] = 40;
+        out.data[i + 3] = 150;            // 투명도 (0~255)
+        changed++;
+      }                                    // 나머지는 투명(0)으로 남김
+    }
+    ctx.putImageData(out, 0, 0);
+    const pct = (changed / diffData.length * 100).toFixed(1);
+    stat.textContent = `변화로 판단한 픽셀: ${pct}%`;
+  }
+
+  function showDiff(on) {
+    diffOn = on;
+    diffCanvas.hidden = !on;
+    thSlider.disabled = !on;
+    diffBtn.textContent = on ? '차이 숨기기' : '차이 보기';
+    diffBtn.classList.toggle('on', on);
+    if (!on) stat.textContent = '';
+  }
+
+  diffBtn.addEventListener('click', () => {
+    if (diffOn) { showDiff(false); return; }
+    if (!diffData) computeDiff();
+    showDiff(true);
+    drawMask();
+  });
+
+  thSlider.addEventListener('input', () => {
+    thValue.textContent = thSlider.value;
+    drawMask();
+  });
+
+  // ---------- UI 보조: 파일 이름 표시, 설명 패널 접기 ----------
+  function markDone(inputId, labelId, title) {
+    document.getElementById(inputId).addEventListener('change', e => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const label = document.getElementById(labelId);
+      label.classList.add('done');
+      label.firstChild.textContent = '✓ ' + title + ' ';
+      label.title = f.name;
+    });
+  }
+  markDone('beforeInput', 'beforeLabel', 'Before');
+  markDone('afterInput', 'afterLabel', 'After');
+
+  const panelBtn = document.getElementById('panelBtn');
+  panelBtn.addEventListener('click', () => {
+    const hidden = document.body.classList.toggle('panel-hidden');
+    panelBtn.textContent = hidden ? '설명 펴기' : '설명 접기';
+  });
+
+  // ---------- 설명 칸 너비 조절 ----------
+  // 손잡이를 끌면: 화면 오른쪽 끝 - 마우스 x = 설명 칸 너비
+  const resizer = document.getElementById('resizer');
+  const DEFAULT_W = 360, MIN_W = 260;
+  function setPanelW(w) {
+    const maxW = window.innerWidth * 0.6;          // 사진 자리를 최소 40%는 남기기
+    w = Math.max(MIN_W, Math.min(maxW, w));
+    document.documentElement.style.setProperty('--panel-w', w + 'px');
+    try { localStorage.setItem('panelW', w); } catch (e) {}  // 다음에 열 때 기억
+  }
+  try {
+    const saved = Number(localStorage.getItem('panelW'));
+    if (saved) setPanelW(saved);
+  } catch (e) {}
+
+  let resizing = false;
+  resizer.addEventListener('pointerdown', e => {
+    resizing = true;
+    resizer.setPointerCapture(e.pointerId);
+    resizer.classList.add('dragging');
+    document.body.classList.add('resizing');
+  });
+  resizer.addEventListener('pointermove', e => {
+    if (resizing) setPanelW(window.innerWidth - e.clientX);
+  });
+  function endResize() {
+    resizing = false;
+    resizer.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+  }
+  resizer.addEventListener('pointerup', endResize);
+  resizer.addEventListener('pointercancel', endResize);
+  resizer.addEventListener('dblclick', () => setPanelW(DEFAULT_W));
+</script>
+</body>
+</html>
